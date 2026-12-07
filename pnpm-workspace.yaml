@@ -1,0 +1,11 @@
+packages:
+  - "packages/*"
+  - "apps/core"
+allowBuilds:
+  '@whiskeysockets/baileys': true
+  better-sqlite3: true
+  esbuild: true
+  protobufjs: true
+minimumReleaseAgeExclude:
+  - "@whiskeysockets/baileys@7.1.1"
+  - protococktail@2.1029496320.0

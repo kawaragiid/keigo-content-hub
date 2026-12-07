@@ -1,0 +1,51 @@
+services:
+  scraper-worker:
+    build:
+      context: ./apps/scraper-worker
+      dockerfile: Dockerfile
+    container_name: keigo-scraper-worker
+    restart: unless-stopped
+    mem_limit: 250m
+    environment:
+      WORKER_HOST: 0.0.0.0
+      WORKER_PORT: "8787"
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?WORKER_SHARED_SECRET is required}
+      DOWNLOAD_TMP_DIR: /app/data/tmp
+    volumes:
+      - ./data:/app/data
+    networks:
+      - hub_internal
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  core:
+    build:
+      context: .
+      dockerfile: apps/core/Dockerfile
+    container_name: keigo-hub-core
+    restart: unless-stopped
+    mem_limit: 350m
+    depends_on:
+      scraper-worker:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      WORKER_BASE_URL: http://scraper-worker:8787
+      DATABASE_PATH: /app/data/bot.db
+      VAULT_DIR: /app/data/vault
+      WA_AUTH_DIR: /app/data/wa-auth
+      BACKUP_DIR: /app/data/backups
+      LOCAL_API_HOST: 127.0.0.1
+    volumes:
+      - ./data:/app/data
+    networks:
+      - hub_internal
+    # Push-Only mode: tidak ada port publik yang diekspos keluar!
+
+networks:
+  hub_internal:
+    driver: bridge

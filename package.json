@@ -1,0 +1,13 @@
+{
+  "name": "keigo-content-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Modular Content Hub & Traffic Controller (Discord Admin, WA Channel, Instagram Multi-Burner, TikTok, Media Vault & Push-Only Outbound API)",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "dev:core": "pnpm --filter @keigo/core dev",
+    "start:core": "node apps/core/dist/index.js",
+    "start:all": "bash scripts/start-all.sh"
+  }
+}
