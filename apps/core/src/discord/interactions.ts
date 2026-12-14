@@ -26,6 +26,7 @@ import { assertSafeOutboundUrl } from '../security/url-guard.js';
 import type { MediaVaultService } from '../vault/media-vault.js';
 import { buildDlqCardPayload, buildQueueCardPayload } from './cards.js';
 import type { DashboardManager } from './dashboard.js';
+import { HubMenuController } from './hub-menu.js';
 import { authorizeAdminAction } from './rbac.js';
 
 function isUniqueConstraintError(err: unknown): boolean {
@@ -84,17 +85,26 @@ export interface DiscordInteractionDeps {
 const SUPER_ADMIN_COMMANDS = new Set(['target', 'dest', 'template', 'route', 'account']);
 
 export class DiscordInteractionHandler {
-  constructor(private readonly deps: DiscordInteractionDeps) {}
+  private readonly hubMenu: HubMenuController;
+
+  constructor(private readonly deps: DiscordInteractionDeps) {
+    this.hubMenu = new HubMenuController(deps);
+  }
 
   async handle(interaction: Interaction): Promise<void> {
     try {
       if (interaction.isChatInputCommand()) {
         await this.handleSlashCommand(interaction);
       } else if (interaction.isButton()) {
+        if (await this.hubMenu.handleButton(interaction)) return;
         await this.handleButton(interaction);
       } else if (interaction.isStringSelectMenu()) {
+        if (await this.hubMenu.handleStringSelect(interaction)) return;
         await this.handleSelectMenu(interaction);
+      } else if (interaction.isChannelSelectMenu()) {
+        await this.hubMenu.handleChannelSelect(interaction);
       } else if (interaction.isModalSubmit()) {
+        if (await this.hubMenu.handleModal(interaction)) return;
         await this.handleModal(interaction);
       }
     } catch (err) {
@@ -127,6 +137,8 @@ export class DiscordInteractionHandler {
     }
 
     switch (i.commandName) {
+      case 'hub':
+        return this.hubMenu.handleSlashHub(i);
       case 'target':
         return this.cmdTarget(i, sub!);
       case 'dest':
@@ -766,13 +778,13 @@ export class DiscordInteractionHandler {
 
       const sessionInput = new TextInputBuilder()
         .setCustomId('session_json')
-        .setLabel('JSON Session instagrapi (terenkripsi di server)')
+        .setLabel('JSON Session instagrapi (terenkripsi)')
         .setStyle(TextInputStyle.Paragraph)
         .setRequired(true);
 
       const proxyInput = new TextInputBuilder()
         .setCustomId('proxy_url')
-        .setLabel('Proxy URL opsional (kosongkan jika pakai IP lokal)')
+        .setLabel('Proxy URL (opsional, kosongkan jika lokal)')
         .setStyle(TextInputStyle.Short)
         .setRequired(false);
 
@@ -1052,7 +1064,7 @@ export class DiscordInteractionHandler {
           new ActionRowBuilder<TextInputBuilder>().addComponents(
             new TextInputBuilder()
               .setCustomId('when')
-              .setLabel('Waktu (+30m, +2h, 08:00, atau YYYY-MM-DD HH:MM)')
+              .setLabel('Waktu (+30m, +2h, 08:00, YYYY-MM-DD HH:MM)')
               .setStyle(TextInputStyle.Short)
               .setRequired(true),
           ),
