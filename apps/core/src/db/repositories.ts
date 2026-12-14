@@ -549,6 +549,14 @@ export class HubRepository {
     this.db.prepare('UPDATE destinations SET template_id = ? WHERE id = ?').run(templateId, destinationId);
   }
 
+  updateDestinationConfig(
+    destinationId: number,
+    config: DestinationConfigDiscord | DestinationConfigOutbound,
+  ): void {
+    const enc = encryptSecret(JSON.stringify(config), this.encryptionKey);
+    this.db.prepare('UPDATE destinations SET config_enc_json = ? WHERE id = ?').run(enc, destinationId);
+  }
+
   deleteDestination(id: number): boolean {
     const info = this.db.prepare('DELETE FROM destinations WHERE id = ?').run(id);
     return info.changes > 0;
@@ -1182,4 +1190,170 @@ export class HubRepository {
       .prepare('UPDATE digest_schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?')
       .run(now.toISOString(), next, id);
   }
+
+  // --- KAWARAGI ARCADE & JP-RPG ---
+  getOrCreateGamePlayer(userId: string, username: string): GamePlayerRecord {
+    const cleanName = (username || 'Petualang').trim().slice(0, 60);
+    const existing = this.db.prepare('SELECT * FROM game_players WHERE user_id = ?').get(userId) as Record<string, any> | undefined;
+    if (existing) {
+      if (existing.username !== cleanName) {
+        this.db.prepare('UPDATE game_players SET username = ?, updated_at = ? WHERE user_id = ?').run(cleanName, nowIso(), userId);
+        existing.username = cleanName;
+      }
+      return mapGamePlayer(existing);
+    }
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO game_players (user_id, username, updated_at)
+         VALUES (?, ?, ?)`,
+      )
+      .run(userId, cleanName, now);
+    const created = this.db.prepare('SELECT * FROM game_players WHERE user_id = ?').get(userId) as Record<string, any>;
+    return mapGamePlayer(created);
+  }
+
+  saveGamePlayer(player: GamePlayerRecord): GamePlayerRecord {
+    const updatedAt = nowIso();
+    this.db
+      .prepare(
+        `UPDATE game_players SET
+          username = ?,
+          yen = ?,
+          xp = ?,
+          level = ?,
+          hp = ?,
+          max_hp = ?,
+          atk = ?,
+          def = ?,
+          potions = ?,
+          weapon = ?,
+          armor = ?,
+          streak = ?,
+          last_daily_date = ?,
+          quiz_score = ?,
+          shiritori_streak = ?,
+          monsters_defeated = ?,
+          gacha_items_json = ?,
+          active_battle_json = ?,
+          updated_at = ?
+        WHERE user_id = ?`,
+      )
+      .run(
+        player.username,
+        Math.max(0, Math.floor(player.yen)),
+        Math.max(0, Math.floor(player.xp)),
+        Math.max(1, Math.floor(player.level)),
+        Math.max(0, Math.min(Math.floor(player.hp), Math.floor(player.maxHp))),
+        Math.max(50, Math.floor(player.maxHp)),
+        Math.max(5, Math.floor(player.atk)),
+        Math.max(1, Math.floor(player.def)),
+        Math.max(0, Math.floor(player.potions)),
+        player.weapon,
+        player.armor,
+        Math.max(0, Math.floor(player.streak)),
+        player.lastDailyDate ?? null,
+        Math.max(0, Math.floor(player.quizScore)),
+        Math.max(0, Math.floor(player.shiritoriStreak)),
+        Math.max(0, Math.floor(player.monstersDefeated)),
+        JSON.stringify(player.gachaItems ?? []),
+        player.activeBattle ? JSON.stringify(player.activeBattle) : null,
+        updatedAt,
+        player.userId,
+      );
+    const row = this.db.prepare('SELECT * FROM game_players WHERE user_id = ?').get(player.userId) as Record<string, any>;
+    return mapGamePlayer(row);
+  }
+
+  getGameLeaderboard(sortBy: 'level' | 'yen' | 'quiz' = 'level', limit = 10): GamePlayerRecord[] {
+    const orderSql =
+      sortBy === 'yen'
+        ? 'yen DESC, level DESC, xp DESC'
+        : sortBy === 'quiz'
+          ? 'quiz_score DESC, shiritori_streak DESC, yen DESC'
+          : 'level DESC, xp DESC, monsters_defeated DESC';
+    const rows = this.db
+      .prepare(`SELECT * FROM game_players ORDER BY ${orderSql} LIMIT ?`)
+      .all(limit) as Record<string, any>[];
+    return rows.map(mapGamePlayer);
+  }
+}
+
+export interface ActiveBattleState {
+  enemyName: string;
+  enemyEmoji: string;
+  enemyLevel: number;
+  enemyHp: number;
+  enemyMaxHp: number;
+  enemyAtk: number;
+  enemyDef: number;
+  rewardYen: number;
+  rewardXp: number;
+  isBoss: boolean;
+  skillCd: number;
+  turn: number;
+  lastLog: string;
+}
+
+export interface GamePlayerRecord {
+  userId: string;
+  username: string;
+  yen: number;
+  xp: number;
+  level: number;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  potions: number;
+  weapon: string;
+  armor: string;
+  streak: number;
+  lastDailyDate: string | null;
+  quizScore: number;
+  shiritoriStreak: number;
+  monstersDefeated: number;
+  gachaItems: string[];
+  activeBattle: ActiveBattleState | null;
+  updatedAt: string;
+}
+
+function mapGamePlayer(row: Record<string, any>): GamePlayerRecord {
+  let gachaItems: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.gacha_items_json ?? '[]'));
+    if (Array.isArray(parsed)) gachaItems = parsed.map(String);
+  } catch {
+    gachaItems = [];
+  }
+  let activeBattle: ActiveBattleState | null = null;
+  if (row.active_battle_json) {
+    try {
+      activeBattle = JSON.parse(String(row.active_battle_json)) as ActiveBattleState;
+    } catch {
+      activeBattle = null;
+    }
+  }
+  return {
+    userId: String(row.user_id),
+    username: String(row.username),
+    yen: Number(row.yen ?? 0),
+    xp: Number(row.xp ?? 0),
+    level: Number(row.level ?? 1),
+    hp: Number(row.hp ?? 100),
+    maxHp: Number(row.max_hp ?? 100),
+    atk: Number(row.atk ?? 15),
+    def: Number(row.def ?? 6),
+    potions: Number(row.potions ?? 0),
+    weapon: String(row.weapon ?? 'Bokken Kayu'),
+    armor: String(row.armor ?? 'Yukata Pelancong'),
+    streak: Number(row.streak ?? 0),
+    lastDailyDate: row.last_daily_date ? String(row.last_daily_date) : null,
+    quizScore: Number(row.quiz_score ?? 0),
+    shiritoriStreak: Number(row.shiritori_streak ?? 0),
+    monstersDefeated: Number(row.monsters_defeated ?? 0),
+    gachaItems,
+    activeBattle,
+    updatedAt: String(row.updated_at),
+  };
 }

@@ -26,6 +26,7 @@ import { assertSafeOutboundUrl } from '../security/url-guard.js';
 import type { MediaVaultService } from '../vault/media-vault.js';
 import { buildDlqCardPayload, buildQueueCardPayload } from './cards.js';
 import type { DashboardManager } from './dashboard.js';
+import { GameArcadeController } from './game-arcade.js';
 import { HubMenuController } from './hub-menu.js';
 import { authorizeAdminAction } from './rbac.js';
 
@@ -86,9 +87,11 @@ const SUPER_ADMIN_COMMANDS = new Set(['target', 'dest', 'template', 'route', 'ac
 
 export class DiscordInteractionHandler {
   private readonly hubMenu: HubMenuController;
+  private readonly gameArcade: GameArcadeController;
 
   constructor(private readonly deps: DiscordInteractionDeps) {
     this.hubMenu = new HubMenuController(deps);
+    this.gameArcade = new GameArcadeController({ config: deps.config, repo: deps.repo });
   }
 
   async handle(interaction: Interaction): Promise<void> {
@@ -96,6 +99,7 @@ export class DiscordInteractionHandler {
       if (interaction.isChatInputCommand()) {
         await this.handleSlashCommand(interaction);
       } else if (interaction.isButton()) {
+        if (await this.gameArcade.handleButton(interaction)) return;
         if (await this.hubMenu.handleButton(interaction)) return;
         await this.handleButton(interaction);
       } else if (interaction.isStringSelectMenu()) {
@@ -103,6 +107,8 @@ export class DiscordInteractionHandler {
         await this.handleSelectMenu(interaction);
       } else if (interaction.isChannelSelectMenu()) {
         await this.hubMenu.handleChannelSelect(interaction);
+      } else if (interaction.isRoleSelectMenu()) {
+        await this.hubMenu.handleRoleSelect(interaction);
       } else if (interaction.isModalSubmit()) {
         if (await this.hubMenu.handleModal(interaction)) return;
         await this.handleModal(interaction);
@@ -121,6 +127,10 @@ export class DiscordInteractionHandler {
   }
 
   private async handleSlashCommand(i: ChatInputCommandInteraction): Promise<void> {
+    if (i.commandName === 'game') {
+      return this.gameArcade.handleSlashGame(i);
+    }
+
     const sub = i.options.getSubcommand(false);
     const requiresSuper =
       SUPER_ADMIN_COMMANDS.has(i.commandName) ||
@@ -889,7 +899,7 @@ export class DiscordInteractionHandler {
       return;
     }
 
-    const [prefix, action, idStr] = i.customId.split(':');
+    const [prefix, action, idStr, extraArg] = i.customId.split(':');
     const id = Number(idStr);
 
     if (prefix === 'dlq') {
@@ -930,6 +940,59 @@ export class DiscordInteractionHandler {
       const item = this.deps.repo.getItemById(id);
       if (!item) {
         await i.reply({ content: 'Item antrean tidak ditemukan.', flags: MessageFlags.Ephemeral });
+        return;
+      }
+
+      if (action === 'quick' && extraArg) {
+        if (item.status === 'published') {
+          await i.reply({
+            content: `ℹ️ ${item.archiveCode} sudah berstatus \`published\`.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const lock = this.deps.repo.acquireItemLock(item.id, i.user.id);
+        if (!lock.acquired) {
+          await i.reply({ content: `🔒 Kartu sedang ditinjau oleh <@${lock.lockedBy}>.`, flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const destIds = extraArg
+          .split('_')
+          .map(Number)
+          .filter((n) => Number.isInteger(n) && n > 0);
+        if (destIds.length === 0) {
+          this.deps.repo.releaseItemLock(item.id, i.user.id, true);
+          await i.reply({ content: 'Tujuan cepat tidak valid.', flags: MessageFlags.Ephemeral });
+          return;
+        }
+        await i.deferReply({ flags: MessageFlags.Ephemeral });
+        const allRules = item.targetId ? this.deps.repo.listRoutingRules(item.targetId) : [];
+        const res = await this.deps.dispatcher.dispatchToMany(
+          item.id,
+          destIds.map((destinationId) => {
+            const matchedRule = allRules.find((r) => r.destinationId === destinationId);
+            return {
+              destinationId,
+              deliveryType: 'approved',
+              mentionRoleId: matchedRule?.mentionRoleId ?? null,
+              actedByUserId: i.user.id,
+            };
+          }),
+        );
+        this.deps.repo.releaseItemLock(item.id, i.user.id, true);
+        const destNames = destIds
+          .map((did) => this.deps.repo.getDestinationById(did)?.name ?? `#${did}`)
+          .join(', ');
+        const card = await buildQueueCardPayload({
+          item: this.deps.repo.getItemById(item.id)!,
+          assets: this.deps.repo.listMediaAssetsByItem(item.id),
+          suggestedRules: [],
+          allDestinations: this.deps.repo.listDestinations(),
+          vault: this.deps.vault,
+          completedNotice: `✅ Dikirim cepat ke ${destNames} oleh @${i.user.username}`,
+        });
+        await i.message.edit({ embeds: card.embeds, components: card.components });
+        await i.editReply({ content: `✅ ${item.archiveCode} dikirim ke **${destNames}** (${res.succeeded} sukses).` });
         return;
       }
 

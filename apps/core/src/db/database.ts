@@ -196,6 +196,29 @@ export function migrateDatabase(db: Database.Database): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS game_players (
+      user_id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      yen INTEGER NOT NULL DEFAULT 150,
+      xp INTEGER NOT NULL DEFAULT 0,
+      level INTEGER NOT NULL DEFAULT 1,
+      hp INTEGER NOT NULL DEFAULT 100,
+      max_hp INTEGER NOT NULL DEFAULT 100,
+      atk INTEGER NOT NULL DEFAULT 15,
+      def INTEGER NOT NULL DEFAULT 6,
+      potions INTEGER NOT NULL DEFAULT 2,
+      weapon TEXT NOT NULL DEFAULT 'Bokken Kayu',
+      armor TEXT NOT NULL DEFAULT 'Yukata Pelancong',
+      streak INTEGER NOT NULL DEFAULT 0,
+      last_daily_date TEXT,
+      quiz_score INTEGER NOT NULL DEFAULT 0,
+      shiritori_streak INTEGER NOT NULL DEFAULT 0,
+      monsters_defeated INTEGER NOT NULL DEFAULT 0,
+      gacha_items_json TEXT NOT NULL DEFAULT '[]',
+      active_battle_json TEXT,
+      updated_at TEXT NOT NULL
+    );
+
     INSERT OR IGNORE INTO system_config (key, value, updated_at)
     VALUES ('archive_seq', '0', datetime('now'));
   `);

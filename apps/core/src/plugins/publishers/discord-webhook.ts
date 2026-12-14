@@ -13,6 +13,7 @@ import type {
 } from '@keigo/contracts';
 import type { HubRepository } from '../../db/repositories.js';
 import type { MediaVaultService } from '../../vault/media-vault.js';
+import { appendJapaneseTranslationIfNeeded } from '../../core/jp-translator.js';
 import { buildSafeAllowedMentions, renderTemplate } from '../../core/template-renderer.js';
 
 const PLATFORM_COLORS: Record<Platform, number> = {
@@ -51,7 +52,18 @@ export class DiscordWebhookPublisher implements PublisherPlugin {
     return this.repo.decryptDestinationConfig<DestinationConfigDiscord>(destination);
   }
 
-  private buildEmbed(ctx: PublishContext, renderedText: string, oversizedLinksNote: string | null): EmbedBuilder {
+  private cleanDisplayName(raw: string | null | undefined, fallback: string): string {
+    const val = (raw ?? '').trim();
+    if (!val || /^https?:\/\//i.test(val)) return fallback;
+    return val;
+  }
+
+  private buildEmbed(
+    ctx: PublishContext,
+    renderedText: string,
+    oversizedLinksNote: string | null,
+    style: 'embed_clean' | 'embed_full',
+  ): EmbedBuilder {
     const { item } = ctx;
     const descParts = [renderedText];
     if (oversizedLinksNote) descParts.push(oversizedLinksNote);
@@ -59,12 +71,22 @@ export class DiscordWebhookPublisher implements PublisherPlugin {
 
     const embed = new EmbedBuilder()
       .setColor(PLATFORM_COLORS[item.platform] ?? 0x5865f2)
+      .setDescription(description || '*(Tanpa caption)*');
+
+    if (style === 'embed_clean') {
+      if (item.sourceUrl) {
+        embed.setURL(item.sourceUrl);
+      }
+      return embed;
+    }
+
+    const displayName = this.cleanDisplayName(ctx.sourceDisplayName ?? item.authorName, PLATFORM_LABELS[item.platform]);
+    embed
       .setAuthor({
-        name: `${PLATFORM_LABELS[item.platform]} • ${ctx.sourceDisplayName ?? item.authorName}`,
+        name: `${PLATFORM_LABELS[item.platform]} • ${displayName}`,
         iconURL: ctx.sourceAvatarUrl ?? item.authorAvatarUrl ?? undefined,
         url: item.sourceUrl ?? undefined,
       })
-      .setDescription(description || '*(Tanpa caption)*')
       .setTimestamp(new Date(item.publishedAt))
       .setFooter({
         text: `Archive: ${item.archiveCode} • ${item.contentType}${ctx.deliveryType === 'reshare' ? ' • RESHARE' : ''}`,
@@ -78,12 +100,31 @@ export class DiscordWebhookPublisher implements PublisherPlugin {
     return embed;
   }
 
+  private buildMinimalContent(
+    renderedText: string,
+    mentionRoleId: string | null | undefined,
+    sourceUrl: string | null | undefined,
+    oversizedNote: string | null,
+  ): string {
+    const parts: string[] = [];
+    if (mentionRoleId) parts.push(`<@&${mentionRoleId}>`);
+    if (renderedText.trim()) parts.push(renderedText.trim());
+    if (oversizedNote) parts.push(oversizedNote);
+    if (sourceUrl) parts.push(`[↗ Sumber](<${sourceUrl}>)`);
+    return parts.join('\n\n').slice(0, 2000);
+  }
+
   async publish(ctx: PublishContext): Promise<PublishResult> {
     const cfg = this.getConfig(ctx.destination);
-    const { renderedText } = renderTemplate(ctx.template, ctx.item, {
+    const style = cfg.displayStyle ?? 'minimal';
+    const { renderedText: baseRenderedText } = renderTemplate(ctx.template, ctx.item, {
       customCaption: ctx.customCaption,
-      maxLength: 3800,
+      maxLength: style === 'minimal' ? 1400 : 3200,
     });
+    const renderedText = await appendJapaneseTranslationIfNeeded(
+      baseRenderedText,
+      Boolean(cfg.autoTranslateJp),
+    );
 
     const maxBytes = Math.floor(this.vault.getDiscordMaxUploadMb() * 1024 * 1024);
     const files: AttachmentBuilder[] = [];
@@ -106,31 +147,48 @@ export class DiscordWebhookPublisher implements PublisherPlugin {
     }
 
     const oversizedNote = hasOversized
-      ? `⚠️ *Media video melebihi batas upload Discord (${this.vault.getDiscordMaxUploadMb()} MB). Gunakan link postingan asli untuk memutar penuh.*`
+      ? `⚠️ *Media melebihi batas ${this.vault.getDiscordMaxUploadMb()} MB — buka link sumber untuk kualitas penuh.*`
       : null;
 
-    const embed = this.buildEmbed(ctx, renderedText, oversizedNote);
     const allowedMentions = buildSafeAllowedMentions(ctx.mentionRoleId);
-    const contentText = ctx.mentionRoleId ? `<@&${ctx.mentionRoleId}>` : undefined;
+    const identityOverride = cfg.preserveWebhookProfile
+      ? {}
+      : {
+          username: this.cleanDisplayName(
+            ctx.sourceDisplayName ?? ctx.item.authorName,
+            ctx.destination.name,
+          ).slice(0, 80),
+          avatarURL: ctx.sourceAvatarUrl ?? ctx.item.authorAvatarUrl ?? undefined,
+        };
 
     const client = new WebhookClient({ url: cfg.webhookUrl });
     try {
       const firstBatch = files.slice(0, 10);
-      const sent = await client.send({
-        username: (ctx.sourceDisplayName ?? ctx.item.authorName).slice(0, 80),
-        avatarURL: ctx.sourceAvatarUrl ?? ctx.item.authorAvatarUrl ?? undefined,
-        content: contentText,
-        embeds: [embed],
-        files: firstBatch,
-        allowedMentions,
-      });
+      const sendPayload =
+        style === 'minimal'
+          ? {
+              ...identityOverride,
+              content:
+                this.buildMinimalContent(renderedText, ctx.mentionRoleId, ctx.item.sourceUrl, oversizedNote) ||
+                (firstBatch.length > 0 ? undefined : '*(Tanpa caption)*'),
+              files: firstBatch,
+              allowedMentions,
+            }
+          : {
+              ...identityOverride,
+              content: ctx.mentionRoleId ? `<@&${ctx.mentionRoleId}>` : undefined,
+              embeds: [this.buildEmbed(ctx, renderedText, oversizedNote, style)],
+              files: firstBatch,
+              allowedMentions,
+            };
+
+      const sent = await client.send(sendPayload);
 
       // Send any remaining media (>10 attachments) sequentially
       for (let i = 10; i < files.length; i += 10) {
         const chunk = files.slice(i, i + 10);
         await client.send({
-          username: (ctx.sourceDisplayName ?? ctx.item.authorName).slice(0, 80),
-          avatarURL: ctx.sourceAvatarUrl ?? ctx.item.authorAvatarUrl ?? undefined,
+          ...identityOverride,
           files: chunk,
           allowedMentions: buildSafeAllowedMentions(null),
         });
@@ -141,7 +199,7 @@ export class DiscordWebhookPublisher implements PublisherPlugin {
           channelId: cfg.channelId,
           messageId: sent.id,
           template: ctx.template,
-          threadTitle: `${ctx.item.archiveCode} — ${ctx.item.authorName}`.slice(0, 95),
+          threadTitle: `${this.cleanDisplayName(ctx.item.authorName, ctx.destination.name)}`.slice(0, 95),
         });
       }
 
@@ -157,18 +215,27 @@ export class DiscordWebhookPublisher implements PublisherPlugin {
 
   async edit(ctx: EditContext): Promise<void> {
     const cfg = this.getConfig(ctx.destination);
+    const style = cfg.displayStyle ?? 'minimal';
     const { renderedText } = renderTemplate(ctx.template, ctx.item, {
       customCaption: ctx.newCaption,
-      maxLength: 3800,
+      maxLength: style === 'minimal' ? 1850 : 3800,
     });
-    const embed = this.buildEmbed(ctx, renderedText, null);
     const client = new WebhookClient({ url: cfg.webhookUrl });
     try {
-      await client.editMessage(ctx.externalMessageId, {
-        content: ctx.mentionRoleId ? `<@&${ctx.mentionRoleId}>` : undefined,
-        embeds: [embed],
-        allowedMentions: buildSafeAllowedMentions(ctx.mentionRoleId),
-      });
+      if (style === 'minimal') {
+        await client.editMessage(ctx.externalMessageId, {
+          content: this.buildMinimalContent(renderedText, ctx.mentionRoleId, ctx.item.sourceUrl, null),
+          embeds: [],
+          allowedMentions: buildSafeAllowedMentions(ctx.mentionRoleId),
+        });
+      } else {
+        const embed = this.buildEmbed(ctx, renderedText, null, style);
+        await client.editMessage(ctx.externalMessageId, {
+          content: ctx.mentionRoleId ? `<@&${ctx.mentionRoleId}>` : undefined,
+          embeds: [embed],
+          allowedMentions: buildSafeAllowedMentions(ctx.mentionRoleId),
+        });
+      }
     } finally {
       client.destroy();
     }

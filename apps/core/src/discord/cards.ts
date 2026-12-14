@@ -107,6 +107,42 @@ export async function buildQueueCardPayload(input: {
   const components: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [btnRow];
 
   const enabledDests = allDestinations.filter((d) => d.isEnabled).slice(0, 25);
+
+  // Quick Soya / Hinata buttons for instant 1-click routing on WA/unknown posts
+  const soyaDest = enabledDests.find((d) => /soya|黒川想矢/i.test(d.name));
+  const hinataDest = enabledDests.find((d) => /hinata|柊木陽太/i.test(d.name));
+  if (soyaDest || hinataDest) {
+    const quickRow = new ActionRowBuilder<ButtonBuilder>();
+    if (soyaDest) {
+      quickRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`q:quick:${item.id}:${soyaDest.id}`)
+          .setLabel('🐳 Kirim Soya')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(disabled),
+      );
+    }
+    if (hinataDest) {
+      quickRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`q:quick:${item.id}:${hinataDest.id}`)
+          .setLabel('🐣 Kirim Hinata')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(disabled),
+      );
+    }
+    if (soyaDest && hinataDest) {
+      quickRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`q:quick:${item.id}:${soyaDest.id}_${hinataDest.id}`)
+          .setLabel('🐳🐣 Keduanya')
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(disabled),
+      );
+    }
+    components.push(quickRow);
+  }
+
   if (enabledDests.length > 0) {
     const select = new StringSelectMenuBuilder()
       .setCustomId(`q:dests:${item.id}`)

@@ -1,4 +1,11 @@
-import { EmbedBuilder, type Client, type TextBasedChannel } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  type Client,
+  type TextBasedChannel,
+} from 'discord.js';
 import type { AppConfig } from '../config.js';
 import type { HubRepository } from '../db/repositories.js';
 import type { AppLogger } from '../logger.js';
@@ -95,18 +102,30 @@ export class DashboardManager {
       if (!ch || !ch.isSendable()) return;
 
       const embed = await this.buildStatusEmbed();
+      const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId('hub:open')
+          .setLabel('🎛️ Buka Menu Kontrol (/hub)')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId('hub:dash_refresh')
+          .setLabel('🔄 Refresh Status')
+          .setStyle(ButtonStyle.Secondary),
+      );
+      const payload = { embeds: [embed], components: [actionRow] };
+
       const existingId = this.deps.repo.getConfig('dashboard_message_id');
       if (existingId && 'messages' in ch) {
         try {
           const msg = await ch.messages.fetch(existingId);
-          await msg.edit({ embeds: [embed] });
+          await msg.edit(payload);
           return;
         } catch {
           // message deleted, recreate below
         }
       }
 
-      const sent = await ch.send({ embeds: [embed] });
+      const sent = await ch.send(payload);
       this.deps.repo.setConfig('dashboard_message_id', sent.id);
       if ('pin' in sent && typeof sent.pin === 'function') {
         await sent.pin().catch(() => undefined);

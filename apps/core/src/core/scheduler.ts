@@ -146,10 +146,10 @@ export class AdaptiveScheduler {
   async pollTargetNow(target: TargetRecord): Promise<{ ok: boolean; message: string }> {
     if (target.platform === 'wa') {
       if (!this.deps.waIngestor) return { ok: false, message: 'WA ingestor nonaktif' };
-      await this.deps.waIngestor.syncSubscribedChannels(async (targetId, items) => {
-        if (targetId === target.id) await this.deps.traffic.handlePollBatch(target, items);
+      return this.deps.waIngestor.syncSingleTarget(target.id, async (targetId, items) => {
+        const latest = this.deps.repo.getTargetById(targetId) ?? target;
+        await this.deps.traffic.handlePollBatch(latest, items);
       });
-      return { ok: true, message: 'WA Channel disinkronkan' };
     }
 
     if (target.platform === 'tiktok') {

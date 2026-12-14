@@ -83,12 +83,17 @@ export interface TargetRecord {
   createdAt: string;
 }
 
+export type DiscordDisplayStyle = 'minimal' | 'embed_clean' | 'embed_full';
+
 export interface DestinationConfigDiscord {
   channelId: string;
   channelName: string;
   webhookId: string;
   webhookToken: string;
   webhookUrl: string;
+  preserveWebhookProfile?: boolean;
+  displayStyle?: DiscordDisplayStyle;
+  autoTranslateJp?: boolean;
 }
 
 export interface DestinationConfigOutbound {

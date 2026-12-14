@@ -330,6 +330,24 @@ export class TrafficController {
       );
 
       if (passedRules.length === 0) {
+        const blockedByExclude = allRules.some(
+          (r) => r.excludeKeywords.length > 0 && !evaluateKeywordFilter(content.caption, [], r.excludeKeywords),
+        );
+        if (content.platform === 'wa' && !blockedByExclude) {
+          this.repo.updateItemStatus(item.id, 'pending_review');
+          if (this.queueNotifier) {
+            const msgId = await this.queueNotifier(this.repo.getItemById(item.id)!, assets, []);
+            if (msgId) this.repo.updateItemStatus(item.id, 'pending_review', msgId);
+          }
+          return {
+            duplicate: false,
+            item: this.repo.getItemById(item.id)!,
+            assets,
+            routedAutoCount: 0,
+            queuedForReview: true,
+          };
+        }
+
         this.repo.updateItemStatus(item.id, 'filtered');
         this.logger.info({ archiveCode: item.archiveCode }, 'Item filtered by keyword rules (kept in archive)');
         return {

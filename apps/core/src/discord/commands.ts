@@ -373,7 +373,17 @@ export function buildSlashCommands() {
         .addIntegerOption((o) => o.setName('job_id').setDescription('DLQ Job ID').setRequired(true)),
     );
 
+  const hubCmd = new SlashCommandBuilder()
+    .setName('hub')
+    .setDescription('🎛️ Buka Panel Kontrol Interaktif 1-Klik (tanpa hafal perintah)');
+
+  const gameCmd = new SlashCommandBuilder()
+    .setName('game')
+    .setDescription('⛩️ Main Kawaragi Arcade & JP-RPG (Omikuji, Quiz JP, Shiritori, Yokai RPG)');
+
   return [
+    hubCmd,
+    gameCmd,
     targetCmd,
     destCmd,
     templateCmd,

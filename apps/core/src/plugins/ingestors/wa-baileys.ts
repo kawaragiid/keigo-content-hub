@@ -211,45 +211,83 @@ export class WaBaileysIngestor implements IngestorPlugin {
     });
   }
 
+  async syncSingleTarget(
+    targetId: number,
+    handleBatch: (targetId: number, items: NormalizedContent[]) => Promise<void>,
+  ): Promise<{ ok: boolean; message: string }> {
+    if (!this.socket || this.status !== 'open') {
+      return { ok: false, message: `WA Baileys belum terhubung (status: ${this.status}).` };
+    }
+    if (this.deps.repo.isPlatformPaused('wa')) {
+      return { ok: false, message: 'Scraping WA sedang dijeda (paused).' };
+    }
+
+    const target = this.deps.repo.getTargetById(targetId);
+    if (!target || target.platform !== 'wa') {
+      return { ok: false, message: `Target WA #${targetId} tidak ditemukan.` };
+    }
+
+    try {
+      let jid = target.identifier.trim();
+      let displayName = target.displayName;
+      if (!jid.includes('@newsletter') && jid.includes('whatsapp.com/channel/')) {
+        const inviteCode = jid.split('whatsapp.com/channel/')[1]?.split(/[?/]/)[0];
+        if (!inviteCode) {
+          return { ok: false, message: 'Link WA Channel tidak valid (kode invite kosong).' };
+        }
+        const meta = await this.socket.newsletterMetadata('invite', inviteCode);
+        if (!meta?.id) {
+          return {
+            ok: false,
+            message: 'Gagal membaca metadata WA Channel dari link tersebut. Pastikan nomor WA sudah follow channel-nya.',
+          };
+        }
+        jid = meta.id;
+        displayName = meta.name ?? displayName;
+        this.deps.repo.updateTarget(target.id, {
+          identifier: meta.id,
+          displayName,
+        });
+      }
+
+      if (!jid.endsWith('@newsletter')) {
+        return {
+          ok: false,
+          message: `Identifier WA harus berupa JID \`xxx@newsletter\` atau link \`https://whatsapp.com/channel/...\`.`,
+        };
+      }
+
+      const rawMsgs = await this.socket.newsletterFetchMessages(jid, 5, 0, 0);
+      const list: WAMessage[] = Array.isArray(rawMsgs) ? rawMsgs : [];
+      const normalizedList: NormalizedContent[] = [];
+
+      for (const msg of list) {
+        const item = await this.extractNewsletterMessage(msg, target.id, displayName, target.avatarUrl);
+        if (item) normalizedList.push(item);
+      }
+
+      if (normalizedList.length > 0) {
+        await handleBatch(target.id, normalizedList);
+      }
+
+      return {
+        ok: true,
+        message: `WA Channel "${displayName}" (\`${jid}\`) tersinkron (${normalizedList.length} pesan dicek).`,
+      };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.deps.logger.warn({ err, target: target.identifier }, 'WA single target sync warning');
+      return { ok: false, message: `Gagal sinkron WA Channel: ${errMsg}` };
+    }
+  }
+
   async syncSubscribedChannels(handleBatch: (targetId: number, items: NormalizedContent[]) => Promise<void>): Promise<void> {
     if (!this.socket || this.status !== 'open') return;
     if (this.deps.repo.isPlatformPaused('wa')) return;
 
     const waTargets = this.deps.repo.listTargets('wa').filter((t) => t.isEnabled);
     for (const target of waTargets) {
-      try {
-        let jid = target.identifier;
-        if (!jid.includes('@newsletter') && jid.includes('whatsapp.com/channel/')) {
-          const inviteCode = jid.split('whatsapp.com/channel/')[1]?.split(/[?/]/)[0];
-          if (inviteCode) {
-            const meta = await this.socket.newsletterMetadata('invite', inviteCode);
-            if (meta?.id) {
-              jid = meta.id;
-              this.deps.repo.updateTarget(target.id, {
-                identifier: meta.id,
-                displayName: meta.name ?? target.displayName,
-              });
-            }
-          }
-        }
-
-        if (!jid.endsWith('@newsletter')) continue;
-
-        const rawMsgs = await this.socket.newsletterFetchMessages(jid, 5, 0, 0);
-        const list: WAMessage[] = Array.isArray(rawMsgs) ? rawMsgs : [];
-        const normalizedList: NormalizedContent[] = [];
-
-        for (const msg of list) {
-          const item = await this.extractNewsletterMessage(msg, target.id, target.displayName, target.avatarUrl);
-          if (item) normalizedList.push(item);
-        }
-
-        if (normalizedList.length > 0) {
-          await handleBatch(target.id, normalizedList);
-        }
-      } catch (err) {
-        this.deps.logger.warn({ err, target: target.identifier }, 'WA periodic newsletter sync warning');
-      }
+      await this.syncSingleTarget(target.id, handleBatch);
     }
   }
 
