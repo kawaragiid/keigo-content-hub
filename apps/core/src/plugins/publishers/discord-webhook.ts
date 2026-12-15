@@ -39,6 +39,42 @@ export type DiscordPostPublishHook = (input: {
   threadTitle: string;
 }) => Promise<void>;
 
+export function composeMinimalDiscordContent(
+  renderedText: string,
+  mentionRoleId: string | null | undefined,
+  sourceUrl: string | null | undefined,
+  oversizedNote: string | null,
+  maxLen = 2000,
+): string {
+  const prefixParts: string[] = [];
+  const suffixParts: string[] = [];
+  if (mentionRoleId) prefixParts.push(`<@&${mentionRoleId}>`);
+  if (oversizedNote) suffixParts.push(oversizedNote);
+  if (sourceUrl) suffixParts.push(`[↗ Sumber](<${sourceUrl}>)`);
+
+  const cleanBody = renderedText.trim();
+  const fixedBlocks = [...prefixParts, ...suffixParts];
+  const fixedLen = fixedBlocks.join('\n\n').length;
+
+  if (!cleanBody) {
+    return fixedBlocks.join('\n\n').slice(0, maxLen);
+  }
+
+  const sepOverhead = (prefixParts.length > 0 ? 2 : 0) + (suffixParts.length > 0 ? 2 : 0);
+  const bodyBudget = maxLen - fixedLen - sepOverhead;
+
+  if (bodyBudget <= 0) {
+    return fixedBlocks.join('\n\n').slice(0, maxLen);
+  }
+
+  const fittedBody =
+    cleanBody.length > bodyBudget
+      ? `${cleanBody.slice(0, Math.max(0, bodyBudget - 1)).trimEnd()}…`
+      : cleanBody;
+
+  return [...prefixParts, fittedBody, ...suffixParts].join('\n\n').slice(0, maxLen);
+}
+
 export class DiscordWebhookPublisher implements PublisherPlugin {
   public readonly type = 'discord_webhook' as const;
 
@@ -106,20 +142,16 @@ export class DiscordWebhookPublisher implements PublisherPlugin {
     sourceUrl: string | null | undefined,
     oversizedNote: string | null,
   ): string {
-    const parts: string[] = [];
-    if (mentionRoleId) parts.push(`<@&${mentionRoleId}>`);
-    if (renderedText.trim()) parts.push(renderedText.trim());
-    if (oversizedNote) parts.push(oversizedNote);
-    if (sourceUrl) parts.push(`[↗ Sumber](<${sourceUrl}>)`);
-    return parts.join('\n\n').slice(0, 2000);
+    return composeMinimalDiscordContent(renderedText, mentionRoleId, sourceUrl, oversizedNote, 2000);
   }
 
   async publish(ctx: PublishContext): Promise<PublishResult> {
     const cfg = this.getConfig(ctx.destination);
     const style = cfg.displayStyle ?? 'minimal';
+    const baseMaxLen = style === 'minimal' ? (cfg.autoTranslateJp ? 900 : 1400) : 3200;
     const { renderedText: baseRenderedText } = renderTemplate(ctx.template, ctx.item, {
       customCaption: ctx.customCaption,
-      maxLength: style === 'minimal' ? 1400 : 3200,
+      maxLength: baseMaxLen,
     });
     const renderedText = await appendJapaneseTranslationIfNeeded(
       baseRenderedText,

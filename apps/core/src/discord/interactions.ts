@@ -967,19 +967,23 @@ export class DiscordInteractionHandler {
         }
         await i.deferReply({ flags: MessageFlags.Ephemeral });
         const allRules = item.targetId ? this.deps.repo.listRoutingRules(item.targetId) : [];
-        const res = await this.deps.dispatcher.dispatchToMany(
-          item.id,
-          destIds.map((destinationId) => {
-            const matchedRule = allRules.find((r) => r.destinationId === destinationId);
-            return {
-              destinationId,
-              deliveryType: 'approved',
-              mentionRoleId: matchedRule?.mentionRoleId ?? null,
-              actedByUserId: i.user.id,
-            };
-          }),
-        );
-        this.deps.repo.releaseItemLock(item.id, i.user.id, true);
+        let res: { succeeded: number; failed: number };
+        try {
+          res = await this.deps.dispatcher.dispatchToMany(
+            item.id,
+            destIds.map((destinationId) => {
+              const matchedRule = allRules.find((r) => r.destinationId === destinationId);
+              return {
+                destinationId,
+                deliveryType: 'approved',
+                mentionRoleId: matchedRule?.mentionRoleId ?? null,
+                actedByUserId: i.user.id,
+              };
+            }),
+          );
+        } finally {
+          this.deps.repo.releaseItemLock(item.id, i.user.id, true);
+        }
         const destNames = destIds
           .map((did) => this.deps.repo.getDestinationById(did)?.name ?? `#${did}`)
           .join(', ');
@@ -1033,16 +1037,20 @@ export class DiscordInteractionHandler {
         }
 
         await i.deferReply({ flags: MessageFlags.Ephemeral });
-        const res = await this.deps.dispatcher.dispatchToMany(
-          item.id,
-          rules.map((r) => ({
-            destinationId: r.destinationId,
-            deliveryType: 'approved',
-            mentionRoleId: r.mentionRoleId,
-            actedByUserId: i.user.id,
-          })),
-        );
-        this.deps.repo.releaseItemLock(item.id, i.user.id, true);
+        let res: { succeeded: number; failed: number };
+        try {
+          res = await this.deps.dispatcher.dispatchToMany(
+            item.id,
+            rules.map((r) => ({
+              destinationId: r.destinationId,
+              deliveryType: 'approved',
+              mentionRoleId: r.mentionRoleId,
+              actedByUserId: i.user.id,
+            })),
+          );
+        } finally {
+          this.deps.repo.releaseItemLock(item.id, i.user.id, true);
+        }
         const card = await buildQueueCardPayload({
           item: this.deps.repo.getItemById(item.id)!,
           assets: this.deps.repo.listMediaAssetsByItem(item.id),

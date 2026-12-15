@@ -7,7 +7,9 @@ import { openDatabase } from '../src/db/database.js';
 import { HubRepository } from '../src/db/repositories.js';
 import { buildQueueCardPayload } from '../src/discord/cards.js';
 import { HubMenuController } from '../src/discord/hub-menu.js';
+import { DiscordInteractionHandler } from '../src/discord/interactions.js';
 import { createLogger } from '../src/logger.js';
+import { composeMinimalDiscordContent } from '../src/plugins/publishers/discord-webhook.js';
 
 function makeEnv() {
   const db = openDatabase(':memory:');
@@ -342,5 +344,85 @@ describe('HubMenuController — Exhaustive Button, Select, & Modal Audit', () =>
     expect(res.duplicate).toBe(false);
     expect(res.item.status).toBe('pending_review');
     expect(postQueueCard).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves role mention and source link under 2000 chars and releases atomic lock on dispatch error', async () => {
+    const longText = '黒川想矢 '.repeat(600);
+    const composed = composeMinimalDiscordContent(
+      longText,
+      '1215567239475109939',
+      'https://instagram.com/p/example123',
+      '⚠️ Media besar',
+    );
+    expect(composed.length).toBeLessThanOrEqual(2000);
+    expect(composed.startsWith('<@&1215567239475109939>')).toBe(true);
+    expect(composed.endsWith('[↗ Sumber](<https://instagram.com/p/example123>)')).toBe(true);
+    expect(composed).toContain('⚠️ Media besar');
+
+    // Verify q:quick releases lock via try/finally even if dispatchToMany throws
+    const { repo } = makeEnv();
+    const config = loadConfig({
+      DISCORD_TOKEN: '',
+      ADMIN_CONTROL_CHANNEL_ID: '100',
+      ADMIN_QUEUE_CHANNEL_ID: '200',
+      ADMIN_LOGS_CHANNEL_ID: '300',
+      SUPER_ADMIN_ROLE_ID: '400',
+      MODERATOR_ROLE_ID: '500',
+      ENCRYPTION_KEY: 'a'.repeat(64),
+      ALLOW_INSECURE_DEFAULTS: 'true',
+    });
+    const dest = repo.createDestination({
+      type: 'discord_webhook',
+      name: 'soya',
+      config: { channelId: '10', webhookId: 'w1', webhookToken: 't1', webhookUrl: 'https://discord.com/api/webhooks/w1/t1' },
+    });
+    const item = repo.createScrapedItem({
+      targetId: null,
+      platform: 'wa',
+      contentType: 'wa_message',
+      nativeId: 'wa-lock-test',
+      contentHash: 'hash-lock-test',
+      authorName: 'Kawaragi',
+      caption: 'Test lock release',
+      publishedAt: new Date().toISOString(),
+      status: 'pending_review',
+    });
+
+    const handler = new DiscordInteractionHandler({
+      config,
+      repo,
+      vault: {} as any,
+      dispatcher: {
+        dispatchToMany: vi.fn(async () => {
+          throw new Error('simulated network crash');
+        }),
+      } as any,
+      traffic: {} as any,
+      digest: {} as any,
+      scheduler: {} as any,
+      worker: {} as any,
+      dashboard: {} as any,
+      logger: createLogger('silent'),
+      postLogMessage: vi.fn(async () => undefined),
+    });
+
+    const quickBtn = makeInteraction({
+      channelId: '200',
+      customId: `q:quick:${item.id}:${dest.id}`,
+      isChatInputCommand: () => false,
+      isButton: () => true,
+      isStringSelectMenu: () => false,
+      isChannelSelectMenu: () => false,
+      isRoleSelectMenu: () => false,
+      isModalSubmit: () => false,
+      isRepliable: () => true,
+      deferred: true,
+      replied: false,
+      followUp: vi.fn(async () => undefined),
+    });
+
+    await handler.handle(quickBtn);
+    const after = repo.getItemById(item.id)!;
+    expect(after.lockOwnerId).toBeNull();
   });
 });
