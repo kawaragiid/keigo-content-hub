@@ -25,6 +25,7 @@ import { mapWorkerPayloadToNormalized, type PythonWorkerClient } from '../plugin
 import { assertSafeOutboundUrl } from '../security/url-guard.js';
 import type { MediaVaultService } from '../vault/media-vault.js';
 import { buildDlqCardPayload, buildQueueCardPayload } from './cards.js';
+import { CommunityOnboardingController } from './community-onboarding.js';
 import type { DashboardManager } from './dashboard.js';
 import { GameArcadeController } from './game-arcade.js';
 import { HubMenuController } from './hub-menu.js';
@@ -88,10 +89,12 @@ const SUPER_ADMIN_COMMANDS = new Set(['target', 'dest', 'template', 'route', 'ac
 export class DiscordInteractionHandler {
   private readonly hubMenu: HubMenuController;
   private readonly gameArcade: GameArcadeController;
+  private readonly onboarding: CommunityOnboardingController;
 
   constructor(private readonly deps: DiscordInteractionDeps) {
     this.hubMenu = new HubMenuController(deps);
     this.gameArcade = new GameArcadeController({ config: deps.config, repo: deps.repo });
+    this.onboarding = new CommunityOnboardingController(deps.logger);
   }
 
   async handle(interaction: Interaction): Promise<void> {
@@ -99,6 +102,7 @@ export class DiscordInteractionHandler {
       if (interaction.isChatInputCommand()) {
         await this.handleSlashCommand(interaction);
       } else if (interaction.isButton()) {
+        if (await this.onboarding.handleButton(interaction)) return;
         if (await this.gameArcade.handleButton(interaction)) return;
         if (await this.hubMenu.handleButton(interaction)) return;
         await this.handleButton(interaction);
