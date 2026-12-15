@@ -26,6 +26,30 @@ export type WaAlertHandler = (input: {
   pairingCode?: string;
 }) => Promise<void>;
 
+export function unwrapWaMessageContent(raw: WAMessage['message'] | undefined): WAMessage['message'] | undefined {
+  let current: any = raw;
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    if (current.ephemeralMessage?.message) {
+      current = current.ephemeralMessage.message;
+    } else if (current.viewOnceMessage?.message) {
+      current = current.viewOnceMessage.message;
+    } else if (current.viewOnceMessageV2?.message) {
+      current = current.viewOnceMessageV2.message;
+    } else if (current.viewOnceMessageV2Extension?.message) {
+      current = current.viewOnceMessageV2Extension.message;
+    } else if (current.documentWithCaptionMessage?.message) {
+      current = current.documentWithCaptionMessage.message;
+    } else if (current.editedMessage?.message?.protocolMessage?.editedMessage) {
+      current = current.editedMessage.message.protocolMessage.editedMessage;
+    } else if (current.editedMessage?.message) {
+      current = current.editedMessage.message;
+    } else {
+      break;
+    }
+  }
+  return current;
+}
+
 export class WaBaileysIngestor implements IngestorPlugin {
   public readonly id = 'wa-baileys';
   public readonly name = 'WhatsApp Channel (Baileys)';
@@ -151,6 +175,7 @@ export class WaBaileysIngestor implements IngestorPlugin {
         this.reconnectAttempt = 0;
         this.latestQr = null;
         this.deps.logger.info({ waUser: sock.user?.id }, 'WA Baileys connected');
+        void this.subscribeAllEnabledChannels();
       } else if (connection === 'close') {
         const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
@@ -211,6 +236,28 @@ export class WaBaileysIngestor implements IngestorPlugin {
     });
   }
 
+  private async subscribeNewsletterJid(jid: string): Promise<void> {
+    if (!this.socket || !jid.endsWith('@newsletter')) return;
+    const sockAny = this.socket as any;
+    if (typeof sockAny.newsletterSubscribeUpdates === 'function') {
+      try {
+        await sockAny.newsletterSubscribeUpdates(jid);
+        this.deps.logger.info({ jid }, 'Subscribed to WA newsletter realtime updates');
+      } catch (err) {
+        this.deps.logger.debug({ err, jid }, 'newsletterSubscribeUpdates skipped');
+      }
+    }
+  }
+
+  private async subscribeAllEnabledChannels(): Promise<void> {
+    const waTargets = this.deps.repo.listTargets('wa').filter((t) => t.isEnabled);
+    for (const target of waTargets) {
+      if (target.identifier.endsWith('@newsletter')) {
+        await this.subscribeNewsletterJid(target.identifier);
+      }
+    }
+  }
+
   async syncSingleTarget(
     targetId: number,
     handleBatch: (targetId: number, items: NormalizedContent[]) => Promise<void>,
@@ -257,6 +304,20 @@ export class WaBaileysIngestor implements IngestorPlugin {
         };
       }
 
+      if (/^https?:\/\//i.test(displayName)) {
+        try {
+          const meta = await this.socket.newsletterMetadata('jid', jid);
+          if (meta?.name) {
+            displayName = meta.name;
+            this.deps.repo.updateTarget(target.id, { displayName });
+          }
+        } catch {
+          // ignore metadata refresh failure
+        }
+      }
+
+      await this.subscribeNewsletterJid(jid);
+
       const rawMsgs = await this.socket.newsletterFetchMessages(jid, 5, 0, 0);
       const list: WAMessage[] = Array.isArray(rawMsgs) ? rawMsgs : [];
       const normalizedList: NormalizedContent[] = [];
@@ -291,14 +352,16 @@ export class WaBaileysIngestor implements IngestorPlugin {
     }
   }
 
-  private async extractNewsletterMessage(
+  async extractNewsletterMessage(
     msg: WAMessage,
     targetId: number,
     displayName: string,
     avatarUrl: string | null,
     maxDownloadBytes = 50 * 1024 * 1024,
+    downloadFn: (m: WAMessage) => Promise<Buffer> = async (m) =>
+      (await downloadMediaMessage(m, 'buffer', {})) as Buffer,
   ): Promise<NormalizedContent | null> {
-    const content = msg.message;
+    const content = unwrapWaMessageContent(msg.message);
     if (!content) return null;
 
     const msgId = msg.key.id ?? `${Date.now()}`;
@@ -313,6 +376,16 @@ export class WaBaileysIngestor implements IngestorPlugin {
       return !Number.isFinite(len) || len <= maxDownloadBytes;
     };
 
+    const unwrappedMsg = (content === msg.message ? msg : { ...msg, message: content }) as WAMessage;
+    const safeDownload = async (): Promise<Buffer | null> => {
+      try {
+        return await downloadFn(unwrappedMsg);
+      } catch (err) {
+        this.deps.logger.warn({ err, msgId }, 'WA media download failed, falling back to caption');
+        return null;
+      }
+    };
+
     if (content.conversation) {
       caption = content.conversation;
     } else if (content.extendedTextMessage?.text) {
@@ -320,37 +393,49 @@ export class WaBaileysIngestor implements IngestorPlugin {
     } else if (content.imageMessage) {
       caption = content.imageMessage.caption ?? '';
       if (checkSizeOk(content.imageMessage.fileLength)) {
-        const buf = (await downloadMediaMessage(msg, 'buffer', {})) as Buffer;
-        media.push({
-          type: 'image',
-          filename: `wa_${msgId}.jpg`,
-          mimeType: content.imageMessage.mimetype ?? 'image/jpeg',
-          buffer: buf,
-        });
+        const buf = await safeDownload();
+        if (buf) {
+          media.push({
+            type: 'image',
+            filename: `wa_${msgId}.jpg`,
+            mimeType: content.imageMessage.mimetype ?? 'image/jpeg',
+            buffer: buf,
+          });
+        } else if (!caption.trim()) {
+          caption = '[Foto WA Channel gagal diunduh sementara]';
+        }
       }
     } else if (content.videoMessage) {
       caption = content.videoMessage.caption ?? '';
       if (checkSizeOk(content.videoMessage.fileLength)) {
-        const buf = (await downloadMediaMessage(msg, 'buffer', {})) as Buffer;
-        media.push({
-          type: 'video',
-          filename: `wa_${msgId}.mp4`,
-          mimeType: content.videoMessage.mimetype ?? 'video/mp4',
-          buffer: buf,
-        });
+        const buf = await safeDownload();
+        if (buf) {
+          media.push({
+            type: 'video',
+            filename: `wa_${msgId}.mp4`,
+            mimeType: content.videoMessage.mimetype ?? 'video/mp4',
+            buffer: buf,
+          });
+        } else if (!caption.trim()) {
+          caption = '[Video WA Channel gagal diunduh sementara]';
+        }
       } else {
         caption = `${caption}\n\n[Media video WA melebihi batas unduhan 50 MB]`.trim();
       }
     } else if (content.documentMessage) {
       caption = content.documentMessage.caption ?? content.documentMessage.title ?? '';
       if (checkSizeOk(content.documentMessage.fileLength)) {
-        const buf = (await downloadMediaMessage(msg, 'buffer', {})) as Buffer;
-        media.push({
-          type: 'document',
-          filename: content.documentMessage.fileName ?? `wa_${msgId}.bin`,
-          mimeType: content.documentMessage.mimetype ?? 'application/octet-stream',
-          buffer: buf,
-        });
+        const buf = await safeDownload();
+        if (buf) {
+          media.push({
+            type: 'document',
+            filename: content.documentMessage.fileName ?? `wa_${msgId}.bin`,
+            mimeType: content.documentMessage.mimetype ?? 'application/octet-stream',
+            buffer: buf,
+          });
+        } else if (!caption.trim()) {
+          caption = '[Dokumen WA Channel gagal diunduh sementara]';
+        }
       } else {
         caption = `${caption}\n\n[Dokumen WA melebihi batas unduhan 50 MB]`.trim();
       }

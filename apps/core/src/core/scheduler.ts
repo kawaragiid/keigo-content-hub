@@ -17,6 +17,7 @@ export type SystemAlertFn = (title: string, message: string) => Promise<void>;
 
 export class AdaptiveScheduler {
   private mainTimer: ReturnType<typeof setInterval> | null = null;
+  private waStartupTimer: ReturnType<typeof setTimeout> | null = null;
   private waSyncTimer: ReturnType<typeof setInterval> | null = null;
   private maintenanceTimer: ReturnType<typeof setInterval> | null = null;
   private tickRunning = false;
@@ -52,14 +53,16 @@ export class AdaptiveScheduler {
       void this.tick();
     }, 30_000);
 
-    // WA newsletter fallback sync every 20 minutes
+    // WA newsletter fallback sync: initial sync 20s after boot + every 3 minutes
     if (this.deps.waIngestor) {
-      this.waSyncTimer = setInterval(() => {
+      const runWaSync = () => {
         void this.deps.waIngestor?.syncSubscribedChannels(async (targetId, items) => {
           const target = this.deps.repo.getTargetById(targetId);
           if (target) await this.deps.traffic.handlePollBatch(target, items);
         });
-      }, 20 * 60_000);
+      };
+      this.waStartupTimer = setTimeout(runWaSync, 20_000);
+      this.waSyncTimer = setInterval(runWaSync, 3 * 60_000);
     }
 
     // Daily vault pruning & SQLite backup every 6 hours (lightweight check)
@@ -70,9 +73,11 @@ export class AdaptiveScheduler {
 
   stop(): void {
     if (this.mainTimer) clearInterval(this.mainTimer);
+    if (this.waStartupTimer) clearTimeout(this.waStartupTimer);
     if (this.waSyncTimer) clearInterval(this.waSyncTimer);
     if (this.maintenanceTimer) clearInterval(this.maintenanceTimer);
     this.mainTimer = null;
+    this.waStartupTimer = null;
     this.waSyncTimer = null;
     this.maintenanceTimer = null;
   }
